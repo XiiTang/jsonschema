@@ -7,8 +7,8 @@ use std::{borrow::Cow, fmt::Write, ops::Range};
 
 use regex_syntax::{
     ast::{
-        self, parse::Parser, Ast, ClassPerl, ClassPerlKind, ClassSetItem, ErrorKind, Literal,
-        LiteralKind, Span, SpecialLiteralKind, Visitor,
+        self, parse::Parser, Ast, ClassPerl, ClassPerlKind, ClassSetItem, ErrorKind, GroupKind,
+        Literal, LiteralKind, Span, SpecialLiteralKind, Visitor,
     },
     hir::{Class, Hir, HirKind},
 };
@@ -71,8 +71,11 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
         }
         return Err(());
     };
-    let edits = backtracking.map_or_else(Vec::new, |backtracking| backtracking.edits);
-    ast::visit(&ast, Ecma262Translator::new(pattern, edits)).map_err(|_| ())
+    let (edits, captures) = backtracking.map_or_else(
+        || (Vec::new(), false),
+        |backtracking| (backtracking.edits, backtracking.captures),
+    );
+    ast::visit(&ast, Ecma262Translator::new(pattern, edits, captures)).map_err(|_| ())
 }
 
 /// The bytes of an ECMA 262 character escape the parser rejects, and the character it stands for.
@@ -108,12 +111,20 @@ struct Backtracking {
     masked: String,
     /// What each construct is written as for `fancy-regex`.
     edits: Vec<Edit>,
+    /// Whether a backreference reads a group's capture, so groups must stay capturing.
+    captures: bool,
 }
 
 impl Backtracking {
     /// `None` when `pattern` is not valid ECMA 262.
     fn new(pattern: &str) -> Option<Self> {
         let constructs = syntax::constructs(pattern)?;
+        let captures = constructs.iter().any(|construct| {
+            matches!(
+                construct.kind,
+                ConstructKind::Backreference(_) | ConstructKind::NamedBackreference(_)
+            )
+        });
         let mut masked = pattern.to_owned();
         let mut edits = Vec::new();
         for Construct { span, kind } in &constructs {
@@ -121,7 +132,10 @@ impl Backtracking {
                 ConstructKind::Lookahead => ("(?:", None),
                 ConstructKind::Lookbehind => ("(?:_", None),
                 // Names play no part in matching, and `fancy-regex` reads fewer of them.
-                ConstructKind::NamedGroup { .. } => ("(", Some(Cow::Borrowed("("))),
+                ConstructKind::NamedGroup { .. } => (
+                    "(",
+                    Some(Cow::Borrowed(if captures { "(" } else { "(?:" })),
+                ),
                 ConstructKind::Backreference(number) => {
                     ("", Some(Cow::Owned(backreference(&[*number]))))
                 }
@@ -140,7 +154,11 @@ impl Backtracking {
                 edits.push((span.clone(), edit));
             }
         }
-        Some(Self { masked, edits })
+        Some(Self {
+            masked,
+            edits,
+            captures,
+        })
     }
 }
 
@@ -285,11 +303,18 @@ struct Ecma262Translator<'a> {
     pattern: Cow<'a, str>,
     /// Applied together once the whole pattern is visited.
     edits: Vec<Edit>,
+    /// Whether a backreference reads a group's capture; otherwise groups are written
+    /// non-capturing.
+    captures: bool,
 }
 
 impl<'a> Ecma262Translator<'a> {
-    fn new(pattern: Cow<'a, str>, edits: Vec<Edit>) -> Self {
-        Self { pattern, edits }
+    fn new(pattern: Cow<'a, str>, edits: Vec<Edit>, captures: bool) -> Self {
+        Self {
+            pattern,
+            edits,
+            captures,
+        }
     }
 
     fn replace_impl(&mut self, span: &Span, replacement: impl Into<Cow<'static, str>>) {
@@ -346,6 +371,29 @@ impl<'a> Visitor for Ecma262Translator<'a> {
         }
         translated.push_str(&self.pattern[position..]);
         Ok(Cow::Owned(translated))
+    }
+
+    // A match reads no group's capture unless a backreference does, so without one every group
+    // is written non-capturing: the engine then keeps no capture slots per state, which otherwise
+    // grow with the number of groups times the subject. A named group the backtracking masks
+    // already has its edit.
+    fn visit_pre(&mut self, ast: &Ast) -> Result<(), Self::Err> {
+        if self.captures {
+            return Ok(());
+        }
+        if let Ast::Group(group) = ast {
+            let start = group.span.start.offset;
+            let open_end = match &group.kind {
+                GroupKind::CaptureIndex(_) => start + 1,
+                // `(?<name>` or `(?P<name>`, through the closing `>`.
+                GroupKind::CaptureName { name, .. } => name.span.end.offset + 1,
+                GroupKind::NonCapturing(_) => return Ok(()),
+            };
+            if !self.edits.iter().any(|(span, _)| span.start == start) {
+                self.edits.push((start..open_end, Cow::Borrowed("(?:")));
+            }
+        }
+        Ok(())
     }
 
     fn visit_class_set_item_pre(&mut self, item: &ast::ClassSetItem) -> Result<(), Self::Err> {
@@ -728,6 +776,15 @@ mod tests {
     #[test_case(r"[^&]", r"[^&]"; "single ampersand is unchanged")]
     #[test_case(r"a&&b", r"a&&b"; "operator syntax outside a class is unchanged")]
     #[test_case(r"\d.[\w.]\D.", r"[0-9][^\n\r\x{2028}\x{2029}][[A-Za-z0-9_].][^0-9][^\n\r\x{2028}\x{2029}]"; "dots mixed with class escapes")]
+    #[test_case(r"(a)", r"(?:a)"; "capturing group")]
+    #[test_case(r"^(a?){3}(b|c)$", r"^(?:a?){3}(?:b|c)$"; "repeated and alternation groups")]
+    #[test_case(r"((a)(b))", r"(?:(?:a)(?:b))"; "nested groups")]
+    #[test_case(r"(?<year>\d{4})-(?<m>\d\d)", r"(?:[0-9]{4})-(?:[0-9][0-9])"; "named groups")]
+    #[test_case(r"(?:a)(?i:b)", r"(?:a)(?i:b)"; "non-capturing groups are unchanged")]
+    #[test_case(r"(.)\d", r"(?:[^\n\r\x{2028}\x{2029}])[0-9]"; "group before a class escape")]
+    #[test_case(r"[(]\((a)", r"[(]\((?:a)"; "parentheses that are not groups")]
+    #[test_case(r"(a)(?=b)", r"(?:a)(?=b)"; "group beside a lookahead")]
+    #[test_case(r"(a)(b)\2", r"(a)(b)(?(2)\2)"; "groups stay capturing beside a backreference")]
     #[test_case(r"(?<n>\d)\k<n>", r"([0-9])(?(1)\1)"; "named backreference")]
     #[test_case(r"(a)\1+", r"(a)(?(1)\1)+"; "quantified backreference")]
     #[test_case(r"(?<n>a)|(?<n>b)\k<n>", r"(a)|(b)(?(1)\1|(?(2)\2))"; "backreference to a duplicate name")]
