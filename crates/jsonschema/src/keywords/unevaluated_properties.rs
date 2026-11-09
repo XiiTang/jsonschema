@@ -876,7 +876,7 @@ impl<F: Json> PropertyValidators<F> {
         // pending node resolves back to this same validators for the same instance.
         let validators_id = std::ptr::from_ref(self) as usize;
         let identity = instance.identity();
-        if ctx.enter_marking(validators_id, identity) {
+        if ctx.stack_low() || ctx.enter_marking(validators_id, identity) {
             return;
         }
         self.mark_evaluated_properties_inner(

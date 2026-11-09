@@ -355,6 +355,10 @@ pub enum ValidationErrorKind {
     UniqueItems,
     /// Error during schema ref resolution.
     Referencing(referencing::Error),
+    /// Building the schema or validating the instance needed more stack than is left: the
+    /// schema nests or chains references too deeply, alone or for this instance. Nothing else
+    /// is reported with it, since the run did not finish.
+    StackExhausted,
 }
 
 impl ValidationErrorKind {
@@ -405,6 +409,7 @@ impl ValidationErrorKind {
             ValidationErrorKind::UnevaluatedProperties { .. } => "unevaluatedProperties",
             ValidationErrorKind::UniqueItems => "uniqueItems",
             ValidationErrorKind::Referencing(_) => "$ref",
+            ValidationErrorKind::StackExhausted => "",
         })
     }
 }
@@ -1411,6 +1416,23 @@ impl<'a> ValidationError<'a> {
 }
 
 impl error::Error for ValidationError<'_> {}
+
+const STACK_EXHAUSTED: &str =
+    "the schema nests or chains references deeper than the validator's stack allows";
+
+impl ValidationError<'_> {
+    /// The run needed more stack than is left; `schema_path` is where a build stopped.
+    #[cold]
+    pub(crate) fn stack_exhausted(schema_path: Location) -> Self {
+        ValidationError::new(
+            LazyInstance::Ready(Cow::Owned(Value::Null)),
+            ValidationErrorKind::StackExhausted,
+            Location::new(),
+            schema_path,
+            Location::new(),
+        )
+    }
+}
 impl From<referencing::Error> for ValidationError<'_> {
     #[inline]
     fn from(err: referencing::Error) -> Self {
@@ -1531,6 +1553,7 @@ pub(crate) fn write_message(
 ) -> fmt::Result {
     match error.kind() {
         ValidationErrorKind::Referencing(error) => fmt::Display::fmt(error, f),
+        ValidationErrorKind::StackExhausted => f.write_str(STACK_EXHAUSTED),
         ValidationErrorKind::BacktrackLimitExceeded { error } => fmt::Display::fmt(error, f),
         ValidationErrorKind::Format { format } => {
             write!(f, r#"{value} is not a "{format}""#)

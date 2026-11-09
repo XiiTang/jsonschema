@@ -164,7 +164,7 @@ impl<F: Json> ItemsValidators<F> {
         // `unevaluatedItems`.
         let validators_id = std::ptr::from_ref::<ItemsValidators<F>>(self) as usize;
         let identity = instance.identity();
-        if ctx.enter_marking(validators_id, identity) {
+        if ctx.stack_low() || ctx.enter_marking(validators_id, identity) {
             return;
         }
         self.mark_evaluated_indexes_inner(instance, indexes, ctx, include_unevaluated, marking);
