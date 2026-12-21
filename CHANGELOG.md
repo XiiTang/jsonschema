@@ -31,6 +31,7 @@
 - `canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `JsonText::parse` reserving up to 8 times the size of a large document, such as 1.6 GB for a 200 MB string.
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
+- `Location::iter`, `Location::segments` and `IntoIterator` for `&Location` dropping each empty property name, so the location `/` of the property `""` had no segments, as the root does.
 
 ### Performance
 
