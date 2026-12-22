@@ -217,8 +217,8 @@ fn escape_class_set_syntax(pattern: &str) -> Cow<'_, str> {
 }
 
 struct Ecma262Translator<'a> {
-    fancy: bool,
     pattern: Cow<'a, str>,
+    fancy: bool,
     /// Bytes the replacements so far added and removed before the next span. A span starts after
     /// every byte removed before it, so `offset + added - removed` never underflows.
     added: usize,
