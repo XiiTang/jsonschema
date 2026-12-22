@@ -22,6 +22,7 @@ pub use syntax::is_valid_ecma_regex;
 use syntax::{Construct, ConstructKind};
 
 /// Convert ECMA Script 262 regex to Rust regex on the best effort basis.
+/// For the `regex` crate, use [`to_standard_regex`].
 ///
 /// Lookarounds and backreferences are written for `fancy-regex`: a backreference to a group that
 /// has not matched matches the empty string, as in ECMA 262.
@@ -31,6 +32,25 @@ use syntax::{Construct, ConstructKind};
 /// Errors are returned on unsupported or invalid regular expressions.
 #[allow(clippy::result_unit_err)]
 pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
+    translate(pattern, false)
+}
+
+/// Translate an ECMA 262 pattern for the `regex` crate on a best-effort basis.
+/// The translator uses ASCII boundaries when no `\b` or `\B` occurs with `i` active.
+/// Otherwise it leaves all word boundaries unchanged, so the engine still
+/// counts `β` as a word character there.
+/// For `fancy-regex`, use [`to_rust_regex`]. Translation can succeed even when
+/// the engine rejects the result, for example on a lookaround.
+///
+/// # Errors
+///
+/// Returns an error if translation fails.
+#[allow(clippy::result_unit_err)]
+pub fn to_standard_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
+    translate(pattern, true)
+}
+
+fn translate(pattern: &str, standard: bool) -> Result<Cow<'_, str>, ()> {
     let mut pattern = match surrogates::rewrite_surrogate_escapes(pattern) {
         Cow::Borrowed(pattern) => escape_class_set_syntax(pattern),
         Cow::Owned(written) => Cow::Owned(escape_class_set_syntax(&written).into_owned()),
@@ -79,7 +99,11 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
     let (edits, lookarounds) = backtracking.map_or_else(Default::default, |backtracking| {
         (backtracking.edits, backtracking.lookarounds)
     });
-    ast::visit(&ast, Ecma262Translator::new(pattern, edits, lookarounds)).map_err(|_| ())
+    ast::visit(
+        &ast,
+        Ecma262Translator::new(pattern, edits, lookarounds, standard),
+    )
+    .map_err(|_| ())
 }
 
 /// The bytes of an ECMA 262 character escape the parser rejects, and the character it stands for.
@@ -330,14 +354,27 @@ struct Ecma262Translator<'a> {
     edits: Vec<Edit>,
     /// Where each lookaround starts.
     lookarounds: Vec<usize>,
+    // Keep boundary edits separate. Mixing ASCII and Unicode boundaries can
+    // make both assertions in ^a\b(?i:β\b)$ succeed on aβ.
+    boundaries: Option<Vec<Edit>>,
+    case_insensitive: bool,
+    group_flags: Vec<bool>,
 }
 
 impl<'a> Ecma262Translator<'a> {
-    fn new(pattern: Cow<'a, str>, edits: Vec<Edit>, lookarounds: Vec<usize>) -> Self {
+    fn new(
+        pattern: Cow<'a, str>,
+        edits: Vec<Edit>,
+        lookarounds: Vec<usize>,
+        standard: bool,
+    ) -> Self {
         Self {
             pattern,
             edits,
             lookarounds,
+            boundaries: standard.then(Vec::new),
+            case_insensitive: false,
+            group_flags: Vec::new(),
         }
     }
 
@@ -395,6 +432,12 @@ impl<'a> Ecma262Translator<'a> {
                 target.end.offset..repetition.span.end.offset,
                 Cow::Borrowed(""),
             ));
+        }
+    }
+
+    fn set_flags(&mut self, flags: &ast::Flags) {
+        if let Some(enabled) = flags.flag_state(ast::Flag::CaseInsensitive) {
+            self.case_insensitive = enabled;
         }
     }
 
@@ -457,6 +500,9 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     type Err = ast::Error;
 
     fn finish(mut self) -> Result<Self::Output, Self::Err> {
+        if let Some(boundaries) = self.boundaries {
+            self.edits.extend(boundaries);
+        }
         if self.edits.is_empty() {
             return Ok(self.pattern);
         }
@@ -472,6 +518,16 @@ impl<'a> Visitor for Ecma262Translator<'a> {
         Ok(Cow::Owned(translated))
     }
 
+    fn visit_pre(&mut self, ast: &Ast) -> Result<(), Self::Err> {
+        if let (Some(_), Ast::Group(group)) = (&self.boundaries, ast) {
+            self.group_flags.push(self.case_insensitive);
+            if let Some(flags) = group.flags() {
+                self.set_flags(flags);
+            }
+        }
+        Ok(())
+    }
+
     fn visit_class_set_item_pre(&mut self, item: &ast::ClassSetItem) -> Result<(), Self::Err> {
         if let ClassSetItem::Perl(cls) = item {
             self.replace(cls);
@@ -480,6 +536,27 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     }
     fn visit_post(&mut self, ast: &Ast) -> Result<(), Self::Err> {
         match ast {
+            // A standalone flag applies across alternatives until the group ends.
+            Ast::Flags(flags) if self.boundaries.is_some() => self.set_flags(&flags.flags),
+            Ast::Group(_) if self.boundaries.is_some() => {
+                self.case_insensitive = self.group_flags.pop().expect("entered group");
+            }
+            Ast::Assertion(assertion) => {
+                let replacement = match assertion.kind {
+                    ast::AssertionKind::WordBoundary => r"(?-u:\b)",
+                    ast::AssertionKind::NotWordBoundary => r"(?-u:\B)",
+                    _ => return Ok(()),
+                };
+                if self.case_insensitive {
+                    self.boundaries = None;
+                } else if let Some(edits) = &mut self.boundaries {
+                    let span = &assertion.span;
+                    edits.push((
+                        span.start.offset..span.end.offset,
+                        Cow::Borrowed(replacement),
+                    ));
+                }
+            }
             Ast::ClassPerl(perl) => {
                 self.replace(perl);
             }
