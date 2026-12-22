@@ -536,7 +536,7 @@ impl<'a, F: Json> Context<'a, F> {
         if let Some(entry) = self.shared.pattern_cache.borrow().get(pattern) {
             return Ok(Arc::clone(&entry.translated));
         }
-        let translated = Arc::<str>::from(jsonschema_regex::to_rust_regex(pattern)?);
+        let translated = Arc::<str>::from(self.config.pattern_options().translate(pattern)?);
         self.shared.pattern_cache.borrow_mut().insert(
             Arc::from(pattern),
             PatternCacheEntry {

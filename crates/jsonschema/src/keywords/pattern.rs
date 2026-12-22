@@ -334,6 +334,54 @@ mod tests {
     use serde_json::json;
     use test_case::test_case;
 
+    #[test]
+    fn word_boundary_in_property_names() {
+        let schema = json!({"patternProperties": {r"^a\b": false}});
+        for validator in [
+            crate::validator_for(&schema).unwrap(),
+            crate::options()
+                .with_pattern_options(PatternOptions::regex())
+                .build(&schema)
+                .unwrap(),
+        ] {
+            assert!(!validator.is_valid(&json!({"aβ": 1})));
+            assert!(validator.is_valid(&json!({"ab": 1})));
+        }
+    }
+
+    #[test]
+    fn word_boundary_keeps_the_size_limit() {
+        let schema = json!({"pattern": r"^\b[a-z]{256}$"});
+        assert!(crate::options()
+            .with_pattern_options(PatternOptions::regex().size_limit(100))
+            .build(&schema)
+            .is_err());
+    }
+
+    #[test_case("aβ", true, true)]
+    #[test_case("ab", false, false)]
+    #[test_case("aß", true, true)]
+    #[test_case("aé", true, true)]
+    #[test_case("aİ", true, true)]
+    #[test_case("aK", false, false)]
+    #[test_case("aſ", false, true)]
+    #[test_case("a\u{212a}", false, true)]
+    fn word_boundary_with_unicode_case_folding(text: &str, fancy: bool, standard: bool) {
+        for (pattern, expected_fancy, expected_standard) in [
+            (r"^(?i:a\b.)$", fancy, standard),
+            (r"^(?i:a\B.)$", !fancy, !standard),
+        ] {
+            let schema = json!({"pattern": pattern});
+            let regex = crate::options()
+                .with_pattern_options(PatternOptions::regex())
+                .build(&schema)
+                .unwrap();
+            let validator = crate::validator_for(&schema).unwrap();
+            assert_eq!(validator.is_valid(&json!(text)), expected_fancy);
+            assert_eq!(regex.is_valid(&json!(text)), expected_standard);
+        }
+    }
+
     // Leading lookaheads must all hold at the start, then the rest must match from there.
     #[test_case(r"^(?=[^!*,;{}[\]~\n]+$)(?=(.*\w)).+$", "word", true; "class and word")]
     #[test_case(r"^(?=[^!*,;{}[\]~\n]+$)(?=(.*\w)).+$", "a,b", false; "excluded character")]
@@ -453,6 +501,19 @@ mod tests {
     #[test_case(r"^.$", "\u{2029}", false; "dot paragraph separator")]
     #[test_case(r"^a.b$", "a\u{85}b", true; "dot next line")]
     #[test_case(r"^[.]$", "\r", false; "dot in set is literal")]
+    #[test_case(r"^(\w)\b\W$", "aβ", true; "word boundary before a non-ASCII letter")]
+    #[test_case(r"^a\b.$", "ab", false; "no word boundary between ASCII letters")]
+    #[test_case(r"^a\B.$", "aβ", false; "negated word boundary before a non-ASCII letter")]
+    #[test_case(r"^a\B.$", "ab", true; "negated word boundary between ASCII letters")]
+    #[test_case(r"^\bK\b$", "K", true; "word boundary at both ends")]
+    #[test_case(r"^\B\W\B$", "é", true; "negated word boundary at both ends")]
+    #[test_case(r"^\B$", "", true; "negated word boundary on empty input")]
+    #[test_case(r"^\B\W+\B$", "ßéİſ\u{212a}", true; "no folding without ignore case")]
+    #[test_case(r"^(?i:\w\w)(?-i:\b)\W$", "ſ\u{212a}é", false; "word boundary outside ignore case")]
+    #[test_case(r"^\\b\\B$", r"\b\B", true; "escaped backslashes before b and B")]
+    #[test_case(r"^[\b]$", "\x08", true; "backspace escape in a class")]
+    #[test_case(r"^(?i:(?-i:\b)\w)$", "ſ", false; "word boundary inside a disabled modifier")]
+    #[test_case(r"^(?i:\w)\b$", "\u{212a}", false; "word boundary after a modifier group")]
     fn unicode_classes(pattern: &str, text: &str, is_matching: bool) {
         let schema = json!({"pattern": pattern});
         let text = json!(text);

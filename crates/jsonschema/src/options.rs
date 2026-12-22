@@ -887,6 +887,15 @@ pub(crate) enum PatternEngineOptions {
     },
 }
 
+impl PatternEngineOptions {
+    pub(crate) fn translate(self, pattern: &str) -> Result<std::borrow::Cow<'_, str>, ()> {
+        match self {
+            Self::FancyRegex { .. } => jsonschema_regex::to_fancy_regex(pattern),
+            Self::Regex { .. } => jsonschema_regex::to_rust_regex(pattern),
+        }
+    }
+}
+
 /// Marker for using the `fancy-regex` engine that includes advanced features like lookarounds.
 pub struct FancyRegex;
 /// Marker for using the `regex` engine, that has fewer features than `fancy-regex` but guarantees

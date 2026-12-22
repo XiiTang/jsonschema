@@ -139,3 +139,33 @@ change; the earlier design probe passed all 321 translator tests.
 **Upstream.** PR drafted, not submitted. Retire this patch and its pin when an
 upstream release translates match-only captures as non-capturing. Upstream
 submission waits until the Boundless implementations are verified.
+
+## ECMA 262 word assertions (Boundless #2256)
+
+The 0.61.0 translator writes ASCII ranges for \w and \W but leaves \b and
+\B to the engines' Unicode word test. As a result ^(\w)\b\W$ rejects aβ.
+The same mismatch affects property names. The upstream 0.67.0 release
+still leaves both assertions unchanged.
+
+Translate only parsed assertions. The standard engine scopes ASCII mode
+to the assertion. The fancy engine cannot toggle Unicode mode, so it
+compares the word class on either side with lookarounds. An absent
+neighbor is outside the class. The i modifier folds ſ and K into this
+class in Unicode mode. The fancy engine follows that folding. The standard
+engine accepts the pattern and keeps ASCII assertions even under i. It
+therefore counts U+017F and U+212A as non-word characters at a boundary,
+although its translated word class includes them. Its size and DFA limits
+and the fancy engine's backtrack limit stay in force. Inside classes \b
+is backspace, handled as in upstream's character escape recovery. The
+0.61.0 parser still passes unsupported backreferences and lookarounds
+through unchanged.
+
+The compiler, canonicalizer and macro generator select the translation
+for their engine. In Boundless, crates/json/src/validation.rs selects
+the standard engine for validation and uses the same translator in
+pattern_check. The pattern keyword tests cover both polarities, edges,
+Unicode, modifier scopes, escapes, property keys and a small compiler
+limit. generated_word_boundary checks both generated validators.
+
+Reassess at each upstream release and retire this patch once the two
+engines and property matching agree on these cases.

@@ -412,7 +412,7 @@ fn intersection_key(left: Schema, right: Schema) -> (Schema, Schema) {
 }
 
 fn compile(options: PatternEngineOptions, pattern: &str) -> Option<CompiledMatcher> {
-    let translated = jsonschema_regex::to_rust_regex(pattern).ok()?;
+    let translated = options.translate(pattern).ok()?;
     match options {
         PatternEngineOptions::Regex {
             size_limit,
