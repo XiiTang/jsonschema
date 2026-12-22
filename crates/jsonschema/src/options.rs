@@ -890,8 +890,8 @@ pub(crate) enum PatternEngineOptions {
 impl PatternEngineOptions {
     pub(crate) fn translate(self, pattern: &str) -> Result<std::borrow::Cow<'_, str>, ()> {
         match self {
-            Self::FancyRegex { .. } => jsonschema_regex::to_fancy_regex(pattern),
-            Self::Regex { .. } => jsonschema_regex::to_rust_regex(pattern),
+            Self::FancyRegex { .. } => jsonschema_regex::to_rust_regex(pattern),
+            Self::Regex { .. } => jsonschema_regex::to_standard_regex(pattern),
         }
     }
 }

@@ -24,28 +24,30 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
     translate(pattern, false)
 }
 
-/// Translate an ECMA 262 pattern for `fancy-regex`, which cannot switch Unicode
-/// mode inside a pattern.
+/// Translate for the standard regex engine, which supports ASCII word
+/// boundaries without disabling Unicode in the rest of the pattern.
 ///
 /// # Errors
 ///
 /// Returns an error on unsupported or invalid regular expressions.
 #[allow(clippy::result_unit_err)]
-pub fn to_fancy_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
+pub fn to_standard_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
     translate(pattern, true)
 }
 
-fn translate(pattern: &str, fancy: bool) -> Result<Cow<'_, str>, ()> {
+fn translate(pattern: &str, standard: bool) -> Result<Cow<'_, str>, ()> {
     let mut pattern = escape_class_set_syntax(pattern);
     let ast = loop {
         match Parser::new().parse(&pattern) {
             Ok(ast) => break ast,
             Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::ClassEscapeInvalid | ErrorKind::ClassRangeLiteral
-                ) && &error.pattern()[error.span().start.offset..error.span().end.offset]
-                    == r"\b" =>
+                if standard
+                    && matches!(
+                        error.kind(),
+                        ErrorKind::ClassEscapeInvalid | ErrorKind::ClassRangeLiteral
+                    )
+                    && &error.pattern()[error.span().start.offset..error.span().end.offset]
+                        == r"\b" =>
             {
                 let span = error.span();
                 pattern
@@ -93,7 +95,7 @@ fn translate(pattern: &str, fancy: bool) -> Result<Cow<'_, str>, ()> {
             }
         };
     };
-    ast::visit(&ast, Ecma262Translator::new(pattern, fancy)).map_err(|_| ())
+    ast::visit(&ast, Ecma262Translator::new(pattern, standard)).map_err(|_| ())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -218,7 +220,7 @@ fn escape_class_set_syntax(pattern: &str) -> Cow<'_, str> {
 
 struct Ecma262Translator<'a> {
     pattern: Cow<'a, str>,
-    fancy: bool,
+    standard: bool,
     /// Bytes the replacements so far added and removed before the next span. A span starts after
     /// every byte removed before it, so `offset + added - removed` never underflows.
     added: usize,
@@ -226,10 +228,10 @@ struct Ecma262Translator<'a> {
 }
 
 impl<'a> Ecma262Translator<'a> {
-    fn new(input: Cow<'a, str>, fancy: bool) -> Self {
+    fn new(input: Cow<'a, str>, standard: bool) -> Self {
         Self {
             pattern: input,
-            fancy,
+            standard,
             added: 0,
             removed: 0,
         }
@@ -321,23 +323,17 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     }
     fn visit_post(&mut self, ast: &Ast) -> Result<(), Self::Err> {
         match ast {
-            Ast::Assertion(assertion) => {
-                use ast::AssertionKind::{NotWordBoundary, WordBoundary};
-                // A missing neighbor is a non-word character. Lookarounds use
-                // the same class and scoped case folding as \w. The ASCII
-                // assertion misses U+017F and U+212A under ignore-case.
-                let replacement = match (&assertion.kind, self.fancy) {
-                    (WordBoundary, false) => r"(?-u:\b)",
-                    (NotWordBoundary, false) => r"(?-u:\B)",
-                    (WordBoundary, true) => {
-                        r"(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))"
+            Ast::Assertion(assertion) if self.standard => {
+                // Under ignore-case this misses U+017F and U+212A.
+                match assertion.kind {
+                    ast::AssertionKind::WordBoundary => {
+                        self.replace_impl(&assertion.span, r"(?-u:\b)");
                     }
-                    (NotWordBoundary, true) => {
-                        r"(?:(?<=[A-Za-z0-9_])(?=[A-Za-z0-9_])|(?<![A-Za-z0-9_])(?![A-Za-z0-9_]))"
+                    ast::AssertionKind::NotWordBoundary => {
+                        self.replace_impl(&assertion.span, r"(?-u:\B)");
                     }
-                    _ => return Ok(()),
-                };
-                self.replace_impl(&assertion.span, replacement);
+                    _ => {}
+                }
             }
             Ast::ClassPerl(perl) => {
                 self.replace(perl);

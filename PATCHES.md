@@ -147,25 +147,19 @@ The 0.61.0 translator writes ASCII ranges for \w and \W but leaves \b and
 The same mismatch affects property names. The upstream 0.67.0 release
 still leaves both assertions unchanged.
 
-Translate only parsed assertions. The standard engine scopes ASCII mode
-to the assertion. The fancy engine cannot toggle Unicode mode, so it
-compares the word class on either side with lookarounds. An absent
-neighbor is outside the class. The i modifier folds ſ and K into this
-class in Unicode mode. The fancy engine follows that folding. The standard
-engine accepts the pattern and keeps ASCII assertions even under i. It
-therefore counts U+017F and U+212A as non-word characters at a boundary,
-although its translated word class includes them. Its size and DFA limits
-and the fancy engine's backtrack limit stay in force. Inside classes \b
-is backspace, handled as in upstream's character escape recovery. The
-0.61.0 parser still passes unsupported backreferences and lookarounds
-through unchanged.
+Scope ASCII mode to parsed word assertions in the standard regex engine.
+Under ignore-case in Unicode mode the translated word class also includes
+U+017F and U+212A. ASCII boundaries still count both as non-word. Inside
+classes \b is backspace. Keep the size and DFA limits unchanged.
 
-The compiler, canonicalizer and macro generator select the translation
-for their engine. In Boundless, crates/json/src/validation.rs selects
-the standard engine for validation and uses the same translator in
-pattern_check. The pattern keyword tests cover both polarities, edges,
-Unicode, modifier scopes, escapes, property keys and a small compiler
-limit. generated_word_boundary checks both generated validators.
+The default fancy-regex engine keeps the mismatch. It cannot switch to
+ASCII mode inline, and replacing assertions with lookarounds can make
+otherwise linear matches exceed its backtrack limit. Boundless does not
+use that engine. The compiler, canonicalizer and generated validators
+select the translation by engine. Boundless also uses to_standard_regex
+for property matching in crates/json/src/validation.rs.
 
-Reassess at each upstream release and retire this patch once the two
-engines and property matching agree on these cases.
+The word_boundary tests cover both assertions, edges, Unicode, modifier
+scopes, escapes, property keys and a compiler limit. generated_word_boundary
+checks both generated validators. Retire this patch when upstream handles
+these cases for the standard engine.

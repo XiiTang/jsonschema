@@ -15,8 +15,8 @@ pub(super) fn translate_and_validate_regex<E: ValueEmitter>(
         return Ok(cached.clone());
     }
     let translation = match ctx.config.pattern_options {
-        PatternEngineConfig::FancyRegex { .. } => jsonschema_regex::to_fancy_regex(pattern),
-        PatternEngineConfig::Regex { .. } => jsonschema_regex::to_rust_regex(pattern),
+        PatternEngineConfig::FancyRegex { .. } => jsonschema_regex::to_rust_regex(pattern),
+        PatternEngineConfig::Regex { .. } => jsonschema_regex::to_standard_regex(pattern),
     };
     let Ok(translated) = translation else {
         return Err(invalid_regex_expression(keyword, pattern));
