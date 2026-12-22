@@ -149,8 +149,12 @@ still leaves both assertions unchanged.
 
 Scope ASCII mode to parsed word assertions in the standard regex engine.
 Under ignore-case in Unicode mode the translated word class also includes
-U+017F and U+212A. ASCII boundaries still count both as non-word. Inside
-classes \b is backspace. Keep the size and DFA limits unchanged.
+U+017F and U+212A. The old Unicode boundaries counted these two characters
+correctly under i. The ASCII assertions now treat them as non-word, so
+^(?i:a\b\w)$ incorrectly accepts aſ and aK. This tradeoff fixes the
+other non-ASCII letters without tracking flags. The scoped assertion
+adds one AST level and can reach the parser's nesting limit one level
+earlier. Inside classes \b is backspace. Keep the size and DFA limits unchanged.
 
 The default fancy-regex engine keeps the mismatch. It cannot switch to
 ASCII mode inline, and replacing assertions with lookarounds can make
@@ -161,5 +165,5 @@ for property matching in crates/json/src/validation.rs.
 
 The word_boundary tests cover both assertions, edges, Unicode, modifier
 scopes, escapes, property keys and a compiler limit. generated_word_boundary
-checks both generated validators. Retire this patch when upstream handles
-these cases for the standard engine.
+and generated_fancy_word_boundary check both generated validators.
+Retire this patch when upstream handles these cases for the standard engine.

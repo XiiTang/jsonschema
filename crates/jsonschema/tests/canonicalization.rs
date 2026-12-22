@@ -4061,6 +4061,15 @@ fn operands_naming_different_roots_do_not_cancel() {
     ));
 }
 
+#[test]
+fn regex_word_boundary_in_a_constant() {
+    let canonical = options()
+        .with_pattern_options(PatternOptions::regex())
+        .canonicalize(&json!({"const": "aβ", "pattern": r"^a\b"}))
+        .expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
+}
+
 // The pattern engine decides what a schema accepts, so two read under different engines are two
 // schemas - the same answer the operations give when they refuse to combine them.
 #[test]

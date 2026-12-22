@@ -13,6 +13,7 @@ use regex_syntax::{
 pub use syntax::is_valid_ecma_regex;
 
 /// Convert ECMA Script 262 regex to Rust regex on the best effort basis.
+/// For the `regex` crate, use [`to_standard_regex`].
 ///
 /// NOTE: Patterns with look arounds and backreferences are not supported.
 ///
@@ -24,12 +25,13 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
     translate(pattern, false)
 }
 
-/// Translate for the standard regex engine, which supports ASCII word
-/// boundaries without disabling Unicode in the rest of the pattern.
+/// Translate an ECMA 262 pattern for the `regex` crate on a best-effort basis.
+/// For `fancy-regex`, use [`to_rust_regex`]. Translation can succeed even when
+/// the engine rejects the result, for example on a lookaround.
 ///
 /// # Errors
 ///
-/// Returns an error on unsupported or invalid regular expressions.
+/// Returns an error if translation fails.
 #[allow(clippy::result_unit_err)]
 pub fn to_standard_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
     translate(pattern, true)
