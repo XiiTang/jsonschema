@@ -358,14 +358,14 @@ mod tests {
             .is_err());
     }
 
-    #[test_case("aβ", true, true)]
-    #[test_case("ab", false, false)]
-    #[test_case("aß", true, true)]
-    #[test_case("aé", true, true)]
-    #[test_case("aİ", true, true)]
-    #[test_case("aK", false, false)]
-    #[test_case("aſ", false, true)]
-    #[test_case("a\u{212a}", false, true)]
+    #[test_case("aβ", true, true; "Greek beta")]
+    #[test_case("ab", false, false; "ASCII b")]
+    #[test_case("aß", true, true; "sharp s")]
+    #[test_case("aé", true, true; "e with acute")]
+    #[test_case("aİ", true, true; "dotted capital I")]
+    #[test_case("aK", false, false; "ASCII K")]
+    #[test_case("aſ", false, true; "long s")]
+    #[test_case("a\u{212a}", false, true; "Kelvin sign")]
     fn word_boundary_with_unicode_case_folding(text: &str, fancy: bool, standard: bool) {
         for (pattern, expected_fancy, expected_standard) in [
             (r"^(?i:a\b.)$", fancy, standard),
