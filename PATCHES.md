@@ -147,11 +147,13 @@ The 0.61.0 translator writes ASCII ranges for \w and \W but leaves \b and
 The same mismatch affects property names. The upstream 0.67.0 release
 still leaves both assertions unchanged.
 
-Scope ASCII mode to case-sensitive word assertions in the standard regex
-engine. Track i through nested groups and across alternatives. With i active,
-keep the engine's Unicode boundaries. This preserves the correct treatment
-of U+017F and U+212A but still counts β as a word character at a boundary,
-so ^(?i:a\b\W)$ rejects aβ. The scoped assertion
+Use ASCII boundaries in the standard regex engine only when every word
+boundary is case-sensitive. Track i through groups and across alternatives.
+If any \b or \B occurs under i, leave all boundaries unchanged. Translating
+only some of them would make ^a\b(?i:β\b)$ accept aβ. Other translations,
+including \w and \W, still apply. The Unicode boundaries preserve the
+folds of U+017F and U+212A under i but still count β as a word character,
+so ^(?i:a\b\W)$ rejects aβ (Boundless #2814). The scoped assertion
 adds one AST level and can reach the parser's nesting limit one level
 earlier. Inside classes \b is backspace. Keep the size and DFA limits unchanged.
 

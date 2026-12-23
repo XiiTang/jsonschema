@@ -1,6 +1,6 @@
 mod syntax;
 
-use std::{borrow::Cow, fmt::Write};
+use std::{borrow::Cow, fmt::Write, ops::Range};
 
 use regex_syntax::{
     ast::{
@@ -26,8 +26,9 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
 }
 
 /// Translate an ECMA 262 pattern for the `regex` crate on a best-effort basis.
-/// Word boundaries use ASCII unless `i` is active, in which case the
-/// assertions are left unchanged.
+/// The translator uses ASCII boundaries when no `\b` or `\B` occurs with `i` active.
+/// Otherwise it leaves all word boundaries unchanged, so the engine still
+/// counts `β` as a word character there.
 /// For `fancy-regex`, use [`to_rust_regex`]. Translation can succeed even when
 /// the engine rejects the result, for example on a lookaround.
 ///
@@ -224,7 +225,9 @@ fn escape_class_set_syntax(pattern: &str) -> Cow<'_, str> {
 
 struct Ecma262Translator<'a> {
     pattern: Cow<'a, str>,
-    standard: bool,
+    // Keep boundary edits separate. Mixing ASCII and Unicode boundaries can
+    // make both assertions in ^a\b(?i:β\b)$ succeed on aβ.
+    boundaries: Option<Vec<(Range<usize>, &'static str)>>,
     case_insensitive: bool,
     group_flags: Vec<bool>,
     /// Bytes the replacements so far added and removed before the next span. A span starts after
@@ -237,7 +240,7 @@ impl<'a> Ecma262Translator<'a> {
     fn new(input: Cow<'a, str>, standard: bool) -> Self {
         Self {
             pattern: input,
-            standard,
+            boundaries: standard.then(Vec::new),
             case_insensitive: false,
             group_flags: Vec::new(),
             added: 0,
@@ -305,7 +308,12 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     type Output = Cow<'a, str>;
     type Err = ast::Error;
 
-    fn finish(self) -> Result<Self::Output, Self::Err> {
+    fn finish(mut self) -> Result<Self::Output, Self::Err> {
+        if let Some(edits) = self.boundaries {
+            for (range, replacement) in edits.into_iter().rev() {
+                self.pattern.to_mut().replace_range(range, replacement);
+            }
+        }
         Ok(self.pattern)
     }
 
@@ -314,7 +322,7 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     // groups times the subject. Patterns with backreferences never reach the translator.
     fn visit_pre(&mut self, ast: &Ast) -> Result<(), Self::Err> {
         if let Ast::Group(group) = ast {
-            if self.standard {
+            if self.boundaries.is_some() {
                 self.group_flags.push(self.case_insensitive);
                 if let Some(flags) = group.flags() {
                     self.set_flags(flags);
@@ -344,20 +352,22 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     fn visit_post(&mut self, ast: &Ast) -> Result<(), Self::Err> {
         match ast {
             // A standalone flag applies across alternatives until the group ends.
-            Ast::Flags(flags) if self.standard => self.set_flags(&flags.flags),
-            Ast::Group(_) if self.standard => {
+            Ast::Flags(flags) if self.boundaries.is_some() => self.set_flags(&flags.flags),
+            Ast::Group(_) if self.boundaries.is_some() => {
                 self.case_insensitive = self.group_flags.pop().expect("entered group");
             }
-            // ASCII boundaries would exclude U+017F and U+212A under ignore-case.
-            Ast::Assertion(assertion) if self.standard && !self.case_insensitive => {
-                match assertion.kind {
-                    ast::AssertionKind::WordBoundary => {
-                        self.replace_impl(&assertion.span, r"(?-u:\b)");
-                    }
-                    ast::AssertionKind::NotWordBoundary => {
-                        self.replace_impl(&assertion.span, r"(?-u:\B)");
-                    }
-                    _ => {}
+            Ast::Assertion(assertion) => {
+                let replacement = match assertion.kind {
+                    ast::AssertionKind::WordBoundary => r"(?-u:\b)",
+                    ast::AssertionKind::NotWordBoundary => r"(?-u:\B)",
+                    _ => return Ok(()),
+                };
+                if self.case_insensitive {
+                    self.boundaries = None;
+                } else if let Some(edits) = &mut self.boundaries {
+                    let offset = |pos: Position| pos.offset + self.added - self.removed;
+                    let range = offset(assertion.span.start)..offset(assertion.span.end);
+                    edits.push((range, replacement));
                 }
             }
             Ast::ClassPerl(perl) => {

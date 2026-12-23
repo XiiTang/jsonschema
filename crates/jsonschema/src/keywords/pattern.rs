@@ -345,6 +345,8 @@ mod tests {
     #[test_case(r"^\\b\\B$", r"\b\B", true; "escaped backslashes before b and B")]
     #[test_case(r"^(?i:(?-i:\b)\w)$", "ſ", false; "word boundary inside a disabled modifier")]
     #[test_case(r"^(?i:\w)\b$", "\u{212a}", false; "word boundary after a modifier group")]
+    #[test_case(r"^a\b(?i:β\b)$", "aβ", false; "ignore case on the last boundary")]
+    #[test_case(r"^(?i:a\B)β\B$", "aβ", false; "ignore case on the first negated boundary")]
     #[test_case(r"^(?i:a\b\w)$", "aſ", false; "long s folds to s")]
     #[test_case(r"^(?i:a\B\w)$", "a\u{212a}", true; "Kelvin sign folds to K")]
     #[test_case(r"^(?i:(?-i:a)\B\w)$", "aſ", true; "restore ignore case after a nested group")]
@@ -373,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn fancy_word_boundary_stays_linear() {
+    fn fancy_word_boundary_matches_with_backtrack_limit_one() {
         let schema = json!({"pattern": r"\bfoo\b"});
         let validator = crate::options()
             .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1))
