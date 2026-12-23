@@ -345,10 +345,12 @@ mod tests {
     #[test_case(r"^\\b\\B$", r"\b\B", true; "escaped backslashes before b and B")]
     #[test_case(r"^(?i:(?-i:\b)\w)$", "ſ", false; "word boundary inside a disabled modifier")]
     #[test_case(r"^(?i:\w)\b$", "\u{212a}", false; "word boundary after a modifier group")]
-    #[test_case(r"^(?i:a\b.)$", "aβ", true; "ignore case before Greek beta")]
-    #[test_case(r"^(?i:a\B.)$", "aK", true; "ignore case before ASCII K")]
-    #[test_case(r"^(?i:a\b\W)$", "aß", true; "sharp s")]
-    #[test_case(r"^(?i:a\b\W)$", "aİ", true; "dotted capital I")]
+    #[test_case(r"^(?i:a\b\w)$", "aſ", false; "long s folds to s")]
+    #[test_case(r"^(?i:a\B\w)$", "a\u{212a}", true; "Kelvin sign folds to K")]
+    #[test_case(r"^(?i:(?-i:a)\B\w)$", "aſ", true; "restore ignore case after a nested group")]
+    #[test_case(r"^(x(?i)|a\B\w)$", "aſ", true; "flag carries into the next alternative")]
+    #[test_case(r"^((?i)a)\b.$", "aβ", true; "standalone flag ends with its group")]
+    #[test_case(r"(?i)^a(?-i)\b.$", "aβ", true; "standalone flag disabled")]
     #[test_case(r"\B", "aβa", false; "no empty match inside a UTF-8 character")]
     #[test_case(r"^[\b]\ba$", "\x08a", true; "backspace before a word boundary")]
     fn regex_word_boundary(pattern: &str, text: &str, expected: bool) {
@@ -357,18 +359,6 @@ mod tests {
             .build(&json!({"pattern": pattern}))
             .unwrap();
         assert_eq!(validator.is_valid(&json!(text)), expected);
-    }
-
-    // Known deviation from ECMA 262: these folds match \w under i, so
-    // neither string should have a boundary after the initial a.
-    #[test_case("aſ"; "long s")]
-    #[test_case("a\u{212a}"; "Kelvin sign")]
-    fn ascii_word_boundary_misses_unicode_folds(text: &str) {
-        let validator = crate::options()
-            .with_pattern_options(PatternOptions::regex())
-            .build(&json!({"pattern": r"^(?i:a\b\w)$"}))
-            .unwrap();
-        assert!(validator.is_valid(&json!(text)));
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
 }
 
 /// Translate an ECMA 262 pattern for the `regex` crate on a best-effort basis.
+/// Word boundaries use ASCII unless `i` is active, in which case the
+/// assertions are left unchanged.
 /// For `fancy-regex`, use [`to_rust_regex`]. Translation can succeed even when
 /// the engine rejects the result, for example on a lookaround.
 ///
@@ -223,6 +225,8 @@ fn escape_class_set_syntax(pattern: &str) -> Cow<'_, str> {
 struct Ecma262Translator<'a> {
     pattern: Cow<'a, str>,
     standard: bool,
+    case_insensitive: bool,
+    group_flags: Vec<bool>,
     /// Bytes the replacements so far added and removed before the next span. A span starts after
     /// every byte removed before it, so `offset + added - removed` never underflows.
     added: usize,
@@ -234,8 +238,16 @@ impl<'a> Ecma262Translator<'a> {
         Self {
             pattern: input,
             standard,
+            case_insensitive: false,
+            group_flags: Vec::new(),
             added: 0,
             removed: 0,
+        }
+    }
+
+    fn set_flags(&mut self, flags: &ast::Flags) {
+        if let Some(enabled) = flags.flag_state(ast::Flag::CaseInsensitive) {
+            self.case_insensitive = enabled;
         }
     }
 
@@ -302,6 +314,12 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     // groups times the subject. Patterns with backreferences never reach the translator.
     fn visit_pre(&mut self, ast: &Ast) -> Result<(), Self::Err> {
         if let Ast::Group(group) = ast {
+            if self.standard {
+                self.group_flags.push(self.case_insensitive);
+                if let Some(flags) = group.flags() {
+                    self.set_flags(flags);
+                }
+            }
             let open_end = match &group.kind {
                 GroupKind::CaptureIndex(_) => group.span.start.offset + 1,
                 // `(?<name>` or `(?P<name>`, through the closing `>`.
@@ -325,8 +343,13 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     }
     fn visit_post(&mut self, ast: &Ast) -> Result<(), Self::Err> {
         match ast {
-            Ast::Assertion(assertion) if self.standard => {
-                // Under ignore-case this misses U+017F and U+212A.
+            // A standalone flag applies across alternatives until the group ends.
+            Ast::Flags(flags) if self.standard => self.set_flags(&flags.flags),
+            Ast::Group(_) if self.standard => {
+                self.case_insensitive = self.group_flags.pop().expect("entered group");
+            }
+            // ASCII boundaries would exclude U+017F and U+212A under ignore-case.
+            Ast::Assertion(assertion) if self.standard && !self.case_insensitive => {
                 match assertion.kind {
                     ast::AssertionKind::WordBoundary => {
                         self.replace_impl(&assertion.span, r"(?-u:\b)");
